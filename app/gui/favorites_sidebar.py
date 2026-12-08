@@ -466,7 +466,7 @@ class FavoritesSidebar(QWidget):
         self._reach_timer = QTimer(self)
         self._reach_timer.setInterval(20000)  # 20秒ごと
         self._reach_timer.timeout.connect(self._recheck_reachability)
-        self._reach_timer.start()
+        #self._reach_timer.start()
 
     # ---- 表示 ----
     @property
