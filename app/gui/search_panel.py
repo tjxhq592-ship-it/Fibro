@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import atexit
 import enum
 import threading
 from pathlib import Path
@@ -118,6 +119,22 @@ class SearchWorker(QThread):
             index.close()
 
 
+# A panel may be destroyed while a cancelled filesystem scan is still unwinding.
+# Keep detached QThreads alive independently of that panel until their completion
+# callback can reap them. The exit hook covers processes that leave before the
+# GUI event loop has dispatched the queued ``finished`` callback.
+_RETIRED_SEARCH_WORKERS: set[SearchWorker] = set()
+
+
+def _wait_for_retired_search_workers() -> None:
+    for worker in tuple(_RETIRED_SEARCH_WORKERS):
+        if worker.isRunning():
+            worker.wait()
+
+
+atexit.register(_wait_for_retired_search_workers)
+
+
 class SearchPanel(QWidget):
     """検索UI。file_selected(path) でメインウィンドウにファイル選択を依頼。"""
 
@@ -125,16 +142,17 @@ class SearchPanel(QWidget):
     # リセットで IDLE に戻った直後、現在のアクティブタブのディレクトリで
     # set_root() し直してもらうための依頼（main_window が接続）
     root_refresh_requested = Signal()
+    workers_idle = Signal()
 
     def __init__(self, parent=None, settings=None) -> None:
         super().__init__(parent)
         self._worker: SearchWorker | None = None
+        self._generation = 0
+        self._queued_search = None
         self._state = SearchState.IDLE
         self._pinned_root: str | None = None  # 検索開始時に固定したルート
         self._cancelling = False  # キャンセル押下〜worker 停止確定までの間
-        # wait() に間に合わなかったワーカーの延命リスト。親から切り離した上で
-        # Python 参照を保持しないと、走行中に C++ 側が破棄されて qFatal で落ちる
-        # （docs/investigation/search_cancel_crash_report.md）
+        # キャンセル後も実行中の QThread を保持し、終了シグナル後に回収する。
         self._retired: list[SearchWorker] = []
         self._root = str(Path.home())
         # settings は ThemeManager 互換オブジェクト（get/set）。
@@ -310,7 +328,9 @@ class SearchPanel(QWidget):
         options = self.current_options()
         if not options.keyword:
             return
-        self.cancel_search()  # 進行中があれば止める
+        self._generation += 1
+        generation = self._generation
+        self.cancel_search(invalidate=False)
         self._cancelling = False
         if self._pinned_root is None:
             # IDLE からの新規検索はここでルートを固定する。RESULTS からの
@@ -331,12 +351,40 @@ class SearchPanel(QWidget):
         self._total_hits = 0
         self._capped = False
         self._flush_timer.start()
-        self._worker = SearchWorker(self._pinned_root, options, use_index,
-                                    self)
-        self._worker.hits_batch.connect(self._on_hits_batch)
-        self._worker.status.connect(self.status_label.setText)
-        self._worker.finished_ok.connect(self._on_finished)
-        self._worker.start()
+        request = (self._pinned_root, options, use_index, generation)
+        if self._retired:
+            # 旧走査が終わるまで最新の要求だけ保持し、同じルートの走査を
+            # 多重起動しない。
+            self._queued_search = request
+        else:
+            self._launch_search(request)
+
+    def _launch_search(self, request) -> None:
+        root, options, use_index, generation = request
+        if generation != self._generation:
+            return
+        worker = SearchWorker(root, options, use_index, self)
+        self._worker = worker
+        worker.hits_batch.connect(
+            lambda hits, g=generation: self._on_worker_hits(g, hits))
+        worker.status.connect(
+            lambda message, g=generation: self._on_worker_status(g, message))
+        worker.finished_ok.connect(
+            lambda stats, g=generation: self._on_worker_finished(g, stats))
+        worker.finished.connect(lambda w=worker: self._reap(w))
+        worker.start()
+
+    def _on_worker_hits(self, generation: int, hits: list) -> None:
+        if generation == self._generation:
+            self._on_hits_batch(hits)
+
+    def _on_worker_status(self, generation: int, message: str) -> None:
+        if generation == self._generation:
+            self.status_label.setText(message)
+
+    def _on_worker_finished(self, generation: int, stats: SearchStats) -> None:
+        if generation == self._generation:
+            self._on_finished(stats)
 
     def _on_cancel_clicked(self) -> None:
         """キャンセルボタン: cancel フラグだけ立てて即 UI 応答する。
@@ -374,35 +422,48 @@ class SearchPanel(QWidget):
         # IDLE 復帰後にルート追従を即時回復してもらう（main_window 接続時）
         self.root_refresh_requested.emit()
 
-    def cancel_search(self) -> None:
+    def cancel_search(self, invalidate: bool = True) -> None:
+        if invalidate:
+            self._generation += 1
+            self._queued_search = None
         self._flush_timer.stop()
         self._pending.clear()
         worker, self._worker = self._worker, None
         if worker is None:
             return
         worker.cancel()
-        try:
-            worker.hits_batch.disconnect(self._on_hits_batch)
-            worker.finished_ok.disconnect(self._on_finished)
-            worker.status.disconnect(self.status_label.setText)
-        except (RuntimeError, TypeError):
-            pass
-        # 合流してから破棄する。走行中の QThread が親子カスケードで破棄されると
-        # Qt が qFatal（Destroyed while thread is still running）で abort する。
-        # cancel フラグは走査ループ先頭で効くため通常は数十 ms で返る
-        if worker.wait(2000):
+        if worker.isFinished():
             worker.deleteLater()
+            if not self._retired:
+                self.workers_idle.emit()
         else:
-            # タイムアウト時の保険: 親から切り離して panel 破棄の道連れを防ぎ、
-            # 参照を保持して終了時に自壊させる
             worker.setParent(None)
             self._retired.append(worker)
-            worker.finished.connect(lambda w=worker: self._reap(w))
+            _RETIRED_SEARCH_WORKERS.add(worker)
+            # launch 時点で finished 回収を接続済み。finished と cancel が
+            # 競合した場合も、イベントループ復帰後に _reap が実行される。
+            if worker.isFinished():
+                self._reap(worker)
 
     def _reap(self, worker: SearchWorker) -> None:
+        if worker not in self._retired and self._worker is not worker:
+            return
         if worker in self._retired:
             self._retired.remove(worker)
-        worker.deleteLater()
+        _RETIRED_SEARCH_WORKERS.discard(worker)
+        if self._worker is worker:
+            self._worker = None
+        if worker.isFinished():
+            worker.deleteLater()
+        if not self._retired and self._queued_search is not None:
+            request, self._queued_search = self._queued_search, None
+            self._launch_search(request)
+        elif self._worker is None and not self._retired:
+            self.workers_idle.emit()
+
+    @property
+    def has_workers(self) -> bool:
+        return self._worker is not None or bool(self._retired)
 
     # ---- 結果 ----
     def _on_hits_batch(self, hits: list) -> None:
@@ -410,6 +471,8 @@ class SearchPanel(QWidget):
         room = MAX_RESULTS - (self.results.count() + len(self._pending))
         if room <= 0:
             self._capped = True
+            if self._worker is not None:
+                self._worker.cancel()
             return
         for hit in hits[:room]:
             rel = hit.path
@@ -429,6 +492,8 @@ class SearchPanel(QWidget):
             self._pending.append(item)
         if len(hits) > room:
             self._capped = True
+        if self._capped and self._worker is not None:
+            self._worker.cancel()
 
     def _flush_hits(self) -> None:
         if not self._pending:

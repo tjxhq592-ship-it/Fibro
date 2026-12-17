@@ -62,29 +62,51 @@ class SearchIndex:
 
     # ---- 走査 ----
     @staticmethod
-    def _scan(root: str, cancel: threading.Event) -> dict[str, str] | None:
-        """root 以下を走査して {path: name} を返す。キャンセルで None。"""
-        result: dict[str, str] = {}
+    def _stage_scan(conn: sqlite3.Connection, root: str,
+                    cancel: threading.Event) -> int | None:
+        """走査結果を一時表へ小分けで保存。キャンセル時は None。"""
+        conn.execute("CREATE TEMP TABLE IF NOT EXISTS scan_stage ("
+                     "path TEXT PRIMARY KEY, name TEXT NOT NULL)")
+        conn.execute("DELETE FROM scan_stage")
         stack = [root]
+        batch: list[tuple[str, str]] = []
+        count = 0
         while stack:
             if cancel.is_set():
+                conn.execute("DELETE FROM scan_stage")
+                conn.commit()
                 return None
             current = stack.pop()
             try:
                 with os.scandir(current) as entries:
                     for entry in entries:
                         if cancel.is_set():
+                            conn.execute("DELETE FROM scan_stage")
+                            conn.commit()
                             return None
                         try:
                             if entry.is_dir(follow_symlinks=False):
                                 stack.append(entry.path)
                             else:
-                                result[entry.path] = entry.name
+                                batch.append((entry.path, entry.name))
+                                if len(batch) >= 1000:
+                                    conn.executemany(
+                                        "INSERT OR REPLACE INTO scan_stage "
+                                        "(path, name) VALUES (?, ?)", batch)
+                                    conn.commit()
+                                    count += len(batch)
+                                    batch.clear()
                         except OSError:
                             continue
             except OSError:
                 continue
-        return result
+        if batch:
+            conn.executemany(
+                "INSERT OR REPLACE INTO scan_stage (path, name) VALUES (?, ?)",
+                batch)
+            conn.commit()
+            count += len(batch)
+        return count
 
     # ---- 構築 ----
     def build(self, root: str | Path,
@@ -95,19 +117,20 @@ class SearchIndex:
         """
         root = str(Path(root))
         cancel = cancel or threading.Event()
-        scanned = self._scan(root, cancel)
-        if scanned is None:
-            return -1
-        rows = [(root, path, name) for path, name in scanned.items()]
         conn = self._conn()
+        count = self._stage_scan(conn, root, cancel)
+        if count is None or cancel.is_set():
+            return -1
         with conn:
             conn.execute("DELETE FROM files WHERE root = ?", (root,))
-            conn.executemany(
-                "INSERT INTO files(root, path, name) VALUES (?, ?, ?)", rows)
+            conn.execute(
+                "INSERT INTO files(root, path, name) "
+                "SELECT ?, path, name FROM scan_stage", (root,))
             conn.execute(
                 "INSERT OR REPLACE INTO roots(root, indexed_at, file_count) "
-                "VALUES (?, ?, ?)", (root, time.time(), len(rows)))
-        return len(rows)
+                "VALUES (?, ?, ?)", (root, time.time(), count))
+        conn.execute("DELETE FROM scan_stage")
+        return count
 
     def update(self, root: str | Path,
                cancel: threading.Event | None = None) -> int:
@@ -123,27 +146,24 @@ class SearchIndex:
         if cur.fetchone() is None:
             return self.build(root, cancel)
 
-        scanned = self._scan(root, cancel)
-        if scanned is None:
+        count = self._stage_scan(conn, root, cancel)
+        if count is None or cancel.is_set():
             return -1
-        current = set(scanned)  # 現在のパス集合
-        existing = {r[0] for r in conn.execute(
-            "SELECT path FROM files WHERE root = ?", (root,))}
-        added = current - existing
-        removed = existing - current
         with conn:
-            if removed:
-                conn.executemany(
-                    "DELETE FROM files WHERE root = ? AND path = ?",
-                    [(root, p) for p in removed])
-            if added:
-                conn.executemany(
-                    "INSERT INTO files(root, path, name) VALUES (?, ?, ?)",
-                    [(root, p, scanned[p]) for p in added])
+            conn.execute(
+                "DELETE FROM files WHERE root = ? AND NOT EXISTS ("
+                "SELECT 1 FROM scan_stage s WHERE s.path = files.path)",
+                (root,))
+            conn.execute(
+                "INSERT INTO files(root, path, name) "
+                "SELECT ?, s.path, s.name FROM scan_stage s "
+                "WHERE NOT EXISTS (SELECT 1 FROM files f "
+                "WHERE f.root = ? AND f.path = s.path)", (root, root))
             conn.execute(
                 "UPDATE roots SET indexed_at = ?, file_count = ? WHERE root = ?",
-                (time.time(), len(current), root))
-        return len(current)
+                (time.time(), count, root))
+        conn.execute("DELETE FROM scan_stage")
+        return count
 
     # ---- 照会 ----
     def indexed_at(self, root: str | Path) -> float | None:
@@ -165,7 +185,7 @@ class SearchIndex:
                 "SELECT f.path FROM files_fts "
                 "JOIN files f ON f.id = files_fts.rowid "
                 "WHERE files_fts MATCH ? AND f.root = ? LIMIT ?",
-                (_fts_quote(keyword), root, limit))
+                (_fts_quote(keyword), root, limit + 1))
         else:
             # 短いキーワードは LIKE フォールバック
             escaped = (keyword.replace("\\", "\\\\")
@@ -173,7 +193,7 @@ class SearchIndex:
             cur = conn.execute(
                 "SELECT path FROM files "
                 r"WHERE root = ? AND name LIKE ? ESCAPE '\' LIMIT ?",
-                (root, f"%{escaped}%", limit))
+                (root, f"%{escaped}%", limit + 1))
         return [r[0] for r in cur.fetchall()]
 
     def close(self) -> None:

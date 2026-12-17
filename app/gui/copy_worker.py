@@ -11,7 +11,7 @@ import time
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from app.engine.file_ops import CopyPlanItem, FileOps, OpRecord, total_size
+from app.engine.file_ops import CopyPlanItem, FileOps, OpRecord
 
 
 class CopyWorker(QObject):
@@ -30,9 +30,7 @@ class CopyWorker(QObject):
         self._file_ops = file_ops
         self._plan = plan
         self._kind = kind
-        # 総バイト数は run() 冒頭にワーカースレッドで算出する。GUI スレッドで
-        # os.walk すると進捗バーが出る前に UI が固まるため（算出完了までは
-        # total=0 を emit し、GUI 側は不定プログレスで表示する）。
+        # 事前の全容量走査を省略し、処理中は不定プログレスで即時開始する。
         self._total = 0
         self._done = 0
         self._cancel = threading.Event()
@@ -63,24 +61,26 @@ class CopyWorker(QObject):
     def run(self) -> None:
         """QThread.started から呼ばれる本体。"""
         try:
-            # 総バイト数の算出（進捗バーの分母）。キャンセル可能。
             self.progress.emit(0, 0, self._current_name())
-            self._total = total_size([item.src for item in self._plan],
-                                     should_cancel=self._should_cancel)
             # アイテム境界で名前を更新しつつ run_plan に流す。
             record = OpRecord(kind=self._kind)
+            error = None
             for i, item in enumerate(self._plan):
                 if self._cancel.is_set():
                     break
                 self._idx = i
                 self.progress.emit(self._done, self._total, self._current_name())
-                single = self._file_ops.run_plan(
-                    [item], self._kind, self._on_bytes, self._should_cancel)
-                record.pairs.extend(single.pairs)
+                try:
+                    single = self._file_ops.run_plan(
+                        [item], self._kind, self._on_bytes,
+                        self._should_cancel)
+                    record.pairs.extend(single.pairs)
+                except Exception as exc:
+                    error = str(exc)
+                    break
                 if self._cancel.is_set() and not single.pairs:
                     break
-            # 完了時に最終値を必ず反映
-            self.progress.emit(self._total, self._total, "")
-            self.finished.emit(record, None)
+            self.progress.emit(self._done, 0, "")
+            self.finished.emit(record, error)
         except Exception as e:  # noqa: BLE001 — ワーカーの失敗は GUI へ集約
             self.finished.emit(None, str(e))

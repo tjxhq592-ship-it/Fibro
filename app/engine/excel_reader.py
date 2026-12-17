@@ -12,7 +12,7 @@ import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 
-from app.engine._xmltext import xml_to_text
+from app.engine._xmltext import ZipXmlBudget, read_zip_xml, xml_to_text
 from app.engine.errors import ContentReadError
 
 # openpyxl / xlrd は重い（起動時 ~200ms）ため、Excel を実際に検索する時だけ
@@ -61,6 +61,7 @@ def may_contain_keyword(filepath: str | Path, keyword: str,
     needle = keyword.lower()
     try:
         with zipfile.ZipFile(filepath) as zf:
+            budget = ZipXmlBudget()
             # 共有文字列に加え、インライン文字列（openpyxl 出力等）も
             # 持ち得るワークシートXMLを生のまま走査する
             targets = [n for n in zf.namelist()
@@ -70,10 +71,15 @@ def may_contain_keyword(filepath: str | Path, keyword: str,
             for name in targets:
                 if cancel is not None and cancel.is_set():
                     return False  # 中断: 本走査側も即 return する
-                text = xml_to_text(zf.read(name))
+                data = read_zip_xml(zf, name, cancel, budget)
+                if data is None:
+                    return False
+                text = xml_to_text(data)
                 if needle in text.lower():
                     return True
             return False
+    except ContentReadError:
+        raise
     except (OSError, zipfile.BadZipFile, KeyError):
         return True  # 判定不能は本走査に委ねる
 

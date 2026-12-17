@@ -8,8 +8,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Qt, Signal
+from PySide6.QtGui import QImageReader, QPixmap
 from PySide6.QtWidgets import (
     QDialog, QLabel, QPlainTextEdit, QVBoxLayout,
 )
@@ -24,6 +24,49 @@ _TEXT_EXTS = {
     ".c", ".h", ".cpp", ".java", ".rs", ".go", ".rb", ".php", ".sql",
 }
 _PREVIEW_BYTES = 8192
+_IMAGE_MAX_BYTES = 100 * 1024 * 1024
+_IMAGE_MAX_PIXELS = 100_000_000
+_image_jobs = set()
+
+
+class _ImageSignals(QObject):
+    loaded = Signal(object, str)
+    finished = Signal()
+
+
+class _ImageLoadTask(QRunnable):
+    def __init__(self, path: str, signals: _ImageSignals) -> None:
+        super().__init__()
+        self.path = path
+        self.signals = signals
+
+    def run(self) -> None:
+        reader = QImageReader(self.path)
+        reader.setAutoTransform(True)
+        size = reader.size()
+        try:
+            file_size = Path(self.path).stat().st_size
+        except OSError as exc:
+            self.signals.loaded.emit(None, str(exc))
+            self.signals.finished.emit()
+            return
+        if file_size > _IMAGE_MAX_BYTES:
+            self.signals.loaded.emit(None, "画像ファイルが大きすぎます")
+        elif (not size.isValid() or size.width() * size.height()
+              > _IMAGE_MAX_PIXELS):
+            self.signals.loaded.emit(None, "画像サイズが上限を超えています")
+        else:
+            if size.width() > 1200 or size.height() > 960:
+                reader.setScaledSize(size.scaled(
+                    1200, 960, Qt.AspectRatioMode.KeepAspectRatio))
+            image = reader.read()
+            self.signals.loaded.emit(
+                image, "" if not image.isNull() else reader.errorString())
+        self.signals.finished.emit()
+
+
+def _release_image_job(signals: _ImageSignals) -> None:
+    _image_jobs.discard(signals)
 
 
 def preview_kind(path: str | Path) -> str:
@@ -77,16 +120,16 @@ class QuickPreviewDialog(QDialog):
         layout = QVBoxLayout(self)
         kind = preview_kind(p)
         if kind == "image":
-            label = QLabel()
-            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            pixmap = QPixmap(str(p))
-            if pixmap.isNull():
-                label.setText("(画像を表示できません)")
-            else:
-                label.setPixmap(pixmap.scaled(
-                    600, 480, Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation))
-            layout.addWidget(label)
+            self._image_label = QLabel("画像を読み込んでいます…")
+            self._image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(self._image_label)
+            self._image_signals = _ImageSignals()
+            _image_jobs.add(self._image_signals)
+            self._image_signals.loaded.connect(self._on_image_loaded)
+            self._image_signals.finished.connect(
+                lambda s=self._image_signals: _release_image_job(s))
+            QThreadPool.globalInstance().start(
+                _ImageLoadTask(str(p), self._image_signals))
         elif kind == "text":
             view = QPlainTextEdit()
             view.setReadOnly(True)
@@ -99,6 +142,16 @@ class QuickPreviewDialog(QDialog):
                 Qt.TextInteractionFlag.TextSelectableByMouse)
             info.setAlignment(Qt.AlignmentFlag.AlignTop)
             layout.addWidget(info)
+
+    def _on_image_loaded(self, image, error: str) -> None:
+        if image is None or image.isNull():
+            self._image_label.setText(
+                f"画像を表示できません: {error}" if error else
+                "画像を表示できません")
+            return
+        self._image_label.setPixmap(QPixmap.fromImage(image).scaled(
+            600, 480, Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation))
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 — Qt API
         if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Escape):

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -94,8 +95,12 @@ def _copy_file_chunked(src: str | Path, dst: str | Path,
     完了後にメタデータ（更新日時等）を複製する。
     """
     es, ed = extend(src), extend(dst)
+    parent = os.path.dirname(ed) or "."
+    fd, temp = tempfile.mkstemp(prefix=".fibro-copy-", suffix=".tmp",
+                                dir=parent)
+    os.close(fd)
     try:
-        with open(es, "rb") as fsrc, open(ed, "wb") as fdst:
+        with open(es, "rb") as fsrc, open(temp, "wb") as fdst:
             while True:
                 if should_cancel is not None and should_cancel():
                     raise _Cancelled
@@ -105,13 +110,14 @@ def _copy_file_chunked(src: str | Path, dst: str | Path,
                 fdst.write(chunk)
                 if on_bytes is not None:
                     on_bytes(len(chunk))
-    except _Cancelled:
+        shutil.copystat(es, temp)
+        os.replace(temp, ed)
+    except BaseException:
         try:
-            os.remove(ed)  # 作りかけを残さない
+            os.remove(temp)
         except OSError:
             pass
         raise
-    shutil.copystat(es, ed)
 
 
 def _copy_tree_chunked(src_dir: str | Path, dst_dir: str | Path,
@@ -135,6 +141,23 @@ def _copy_tree_chunked(src_dir: str | Path, dst_dir: str | Path,
         else:
             _copy_file_chunked(src_child, dst_child, on_bytes, should_cancel)
     shutil.copystat(es, ed)
+
+
+def _copy_tree_atomic(src_dir: str | Path, dst_dir: str | Path,
+                      on_bytes: OnBytes | None,
+                      should_cancel: ShouldCancel | None) -> None:
+    """ツリー全体を隣接 staging ディレクトリへ作り、成功後だけ確定する。"""
+    parent = Path(extend(Path(dst_dir).parent))
+    parent.mkdir(parents=True, exist_ok=True)
+    stage_parent = Path(tempfile.mkdtemp(prefix=".fibro-copy-", dir=parent))
+    stage = stage_parent / Path(dst_dir).name
+    try:
+        _copy_tree_chunked(src_dir, stage, on_bytes, should_cancel)
+        os.replace(extend(stage), extend(dst_dir))
+    except BaseException:
+        shutil.rmtree(extend(stage_parent), ignore_errors=True)
+        raise
+    shutil.rmtree(extend(stage_parent), ignore_errors=True)
 
 
 def _same_device(src: str | Path, dest: str | Path) -> bool:
@@ -273,7 +296,7 @@ class FileOps:
     def _exec_copy(item: CopyPlanItem, on_bytes: OnBytes | None,
                    should_cancel: ShouldCancel | None) -> None:
         if item.is_dir:
-            _copy_tree_chunked(item.src, item.dest, on_bytes, should_cancel)
+            _copy_tree_atomic(item.src, item.dest, on_bytes, should_cancel)
         else:
             _copy_file_chunked(item.src, item.dest, on_bytes, should_cancel)
 
@@ -286,7 +309,7 @@ class FileOps:
             return
         # 別ドライブ: チャンクコピー後に元を削除（進捗・キャンセル可能）。
         if item.is_dir:
-            _copy_tree_chunked(item.src, item.dest, on_bytes, should_cancel)
+            _copy_tree_atomic(item.src, item.dest, on_bytes, should_cancel)
             shutil.rmtree(extend(item.src), ignore_errors=True)
         else:
             _copy_file_chunked(item.src, item.dest, on_bytes, should_cancel)

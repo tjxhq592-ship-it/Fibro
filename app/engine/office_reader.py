@@ -12,7 +12,7 @@ import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 
-from app.engine._xmltext import xml_to_text
+from app.engine._xmltext import ZipXmlBudget, read_zip_xml, xml_to_text
 from app.engine.errors import ContentReadError
 from app.i18n import _
 
@@ -36,9 +36,12 @@ def search_in_docx(filepath: str | Path, keyword: str,
     needle = keyword if case_sensitive else keyword.lower()
     try:
         with zipfile.ZipFile(filepath) as zf:
-            data = zf.read("word/document.xml")
+            data = read_zip_xml(
+                zf, "word/document.xml", cancel, ZipXmlBudget())
     except (OSError, zipfile.BadZipFile, KeyError) as e:
         raise ContentReadError(f"cannot open document: {filepath}") from e
+    if data is None:
+        return
     # </w:p> を改行にして段落境界を保存 → 行番号 = 段落番号
     text = xml_to_text(data, paragraph_tag=b"</w:p>")
     hits = 0
@@ -76,10 +79,14 @@ def search_in_pptx(filepath: str | Path, keyword: str,
             slides = sorted(
                 (int(m.group(1)), name)
                 for name in names if (m := _SLIDE_RE.match(name)))
+            budget = ZipXmlBudget()
             for number, name in slides:
                 if cancel is not None and cancel.is_set():
                     return
-                text = xml_to_text(zf.read(name), paragraph_tag=b"</a:p>")
+                data = read_zip_xml(zf, name, cancel, budget)
+                if data is None:
+                    return
+                text = xml_to_text(data, paragraph_tag=b"</a:p>")
                 for para in text.split("\n"):
                     haystack = para if case_sensitive else para.lower()
                     if needle in haystack:

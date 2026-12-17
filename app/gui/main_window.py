@@ -433,6 +433,8 @@ class MainWindow(QMainWindow):
         # 実行中のファイル操作（コピー/移動/削除/Undo、非同期）。実行中のみ非 None。
         self._op_thread = None
         self._op_worker = None
+        self._op_close_pending = False
+        self._search_close_pending = False
         self._op_label_key = "copy_progress"  # 進捗ラベルの i18n キー
         self._op_cancellable = True           # キャンセルボタンを出すか
         self._op_cancelled = False
@@ -1950,6 +1952,7 @@ class MainWindow(QMainWindow):
         thread = QThread(self)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
+        thread.finished.connect(worker.deleteLater)
         worker.progress.connect(self._update_progress)
         worker.finished.connect(on_finished)
         self._op_worker = worker
@@ -1961,15 +1964,27 @@ class MainWindow(QMainWindow):
     def _finish_op_thread(self) -> None:
         """完了シグナル受信後のスレッド合流と進捗 UI の後片付け。"""
         thread = self._op_thread
-        if thread is not None:
-            thread.quit()
-            thread.wait(3000)
+        if thread is None:
+            return
+
+        def cleanup() -> None:
+            if self._op_thread is not thread:
+                return
             thread.deleteLater()
-        self._op_thread = None
-        self._op_worker = None  # 参照を落として GC に任せる
-        self.progress_label.hide()
-        self.progress_bar.hide()
-        self.cancel_btn.hide()
+            self._op_thread = None
+            self._op_worker = None
+            self.progress_label.hide()
+            self.progress_bar.hide()
+            self.cancel_btn.hide()
+            if self._op_close_pending:
+                self._op_close_pending = False
+                QTimer.singleShot(0, self.close)
+
+        if thread.isFinished():
+            QTimer.singleShot(0, cleanup)
+        else:
+            thread.finished.connect(cleanup)
+            thread.quit()
 
     def _start_copy_operation(self, plan: list, kind: str,
                               clear_clipboard: bool = False) -> None:
@@ -2005,7 +2020,7 @@ class MainWindow(QMainWindow):
             self.progress_bar.setValue(min(1000, int(done / total * 1000)))
             self.progress_bar.setFormat("%p%")
         else:
-            self.progress_bar.setRange(0, 0)  # 不定（総量算出中・同一ドライブ移動など）
+            self.progress_bar.setRange(0, 0)  # 不定（総量不明・同一ドライブ移動など）
         self.progress_label.setText(_(self._op_label_key).format(name=name))
 
     def _cancel_copy_operation(self) -> None:
@@ -2452,6 +2467,8 @@ class MainWindow(QMainWindow):
         if self.search_panel is None:
             from app.gui.search_panel import SearchPanel
             self.search_panel = SearchPanel(settings=self.theme_manager)
+            self.search_panel.workers_idle.connect(
+                self._on_search_workers_idle)
             self.search_panel.file_selected.connect(
                 self._on_search_file_selected)
             # リセット/暗黙リセットで IDLE に戻った直後、固定中に無視した
@@ -2566,6 +2583,25 @@ class MainWindow(QMainWindow):
             app.installEventFilter(self)
 
     def closeEvent(self, event) -> None:  # noqa: N802 — Qt API
+        if self._op_thread is not None:
+            event.ignore()
+            if not self._op_close_pending:
+                self._op_close_pending = True
+                worker = self._op_worker
+                if (self._op_cancellable and worker is not None
+                        and hasattr(worker, "cancel")):
+                    worker.cancel()
+                self._op_thread.quit()
+            return
+
+        if (self.search_panel is not None
+                and self.search_panel.has_workers):
+            event.ignore()
+            if not self._search_close_pending:
+                self._search_close_pending = True
+                self.search_panel.cancel_search()
+            return
+
         # 走行中のワーカーからの通知を止める（結果は破棄されるウィンドウ宛）。
         self._jobs.stop_all()
         self._save_tabs()
@@ -2573,15 +2609,6 @@ class MainWindow(QMainWindow):
         self._save_layout()
         if self.search_panel is not None:
             self.search_panel.cancel_search()
-        # 実行中のファイル操作ワーカーがあれば中断して合流する。走行中の
-        # QThread が親子カスケードで C++ 側から破棄されると qFatal で
-        # abort するため（検索キャンセルのクラッシュと同根）。
-        if self._op_thread is not None:
-            worker = self._op_worker
-            if worker is not None and hasattr(worker, "cancel"):
-                worker.cancel()
-            self._op_thread.quit()
-            self._op_thread.wait(3000)
         # __init__ でアプリ全体に張ったフィルタを外す。外さないとウィンドウが
         # 破棄されても QApplication がこのインスタンスを掴んだままになり、
         # 生存ウィンドウ数に比例してイベント処理が重くなる（O(N^2) 劣化）。
@@ -2589,6 +2616,11 @@ class MainWindow(QMainWindow):
         if app:
             app.removeEventFilter(self)
         super().closeEvent(event)
+
+    def _on_search_workers_idle(self) -> None:
+        if self._search_close_pending:
+            self._search_close_pending = False
+            QTimer.singleShot(0, self.close)
 
     # ---- リネーム / Undo ----
     def open_rename_dialog(self) -> None:
