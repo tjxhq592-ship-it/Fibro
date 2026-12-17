@@ -1,0 +1,15 @@
+[agents]
+enabled = true
+max_concurrent_threads_per_session = 3
+
+[agents.search_specialist]
+description = "Improves Fibro filename and document-content search, indexing, and search performance."
+config_file = "agents/search-specialist.toml"
+
+[agents.file_operations_specialist]
+description = "Improves safe file operations, batch rename, undo, copy, move, and related engine behavior."
+config_file = "agents/file-operations-specialist.toml"
+
+[agents.ui_quality_specialist]
+description = "Improves PySide6 user workflows and validates changes through focused tests and regression review."
+config_file = "agents/ui-quality-specialist.toml"
