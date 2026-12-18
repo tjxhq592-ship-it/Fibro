@@ -75,6 +75,26 @@ class TestFilenameSearch:
                              modes={SearchMode.FILENAME}, recursive=False)
         assert list(search(tree, opts)) == []
 
+    @pytest.mark.parametrize("pattern,case_sensitive,expected", [
+        ("Report*.TXT", True, True),
+        ("report*.txt", True, False),
+        ("Report*.TXT", False, True),
+        ("report*.txt", False, True),
+        ("Report?.TXT", True, True),
+        ("report?.txt", True, False),
+        ("Report?.TXT", False, True),
+        ("report?.txt", False, True),
+    ])
+    def test_wildcard_case_sensitivity(self, tmp_path, pattern,
+                                       case_sensitive, expected):
+        # Windows では大小文字だけが異なる同名ファイルを作らない。
+        target = tmp_path / "Report1.TXT"
+        target.write_text("x", encoding="utf-8")
+        opts = SearchOptions(keyword=pattern, modes={SearchMode.FILENAME},
+                             case_sensitive=case_sensitive)
+        hits = [hit.path for hit in search(tmp_path, opts)]
+        assert hits == ([str(target)] if expected else [])
+
 
 class TestContentSearch:
     def test_text_mode(self, tree):
