@@ -122,11 +122,11 @@ def search(root: str | Path, options: SearchOptions,
         ext = os.path.splitext(name)[1].lower()
 
         if SearchMode.FILENAME in options.modes:
+            haystack = name if options.case_sensitive else name.lower()
             if is_wildcard(keyword):
-                # fnmatch は大文字小文字を区別しない（Windows流儀）
-                matched = fnmatch.fnmatch(name, keyword)
+                # OS 既定の大小文字処理に任せず、通常照合と同じ設定に従う。
+                matched = fnmatch.fnmatchcase(haystack, needle)
             else:
-                haystack = name if options.case_sensitive else name.lower()
                 matched = needle in haystack
             if matched:
                 yield SearchHit(entry.path, SearchMode.FILENAME)
