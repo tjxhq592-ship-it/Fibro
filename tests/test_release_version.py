@@ -32,3 +32,24 @@ def test_mismatch_is_rejected(release_root, path, contents):
 
 def test_valid_release(release_root):
     assert release_info(release_root) == ("1.2.3", "- Fix")
+
+from scripts.check_version_transition import check_transition
+
+
+@pytest.mark.parametrize("previous,current,paths", [
+    ("1.6.0", "1.6.1", ["app/gui/main_window.py"]),
+    ("1.6.0", "1.7.0", ["app/gui/main_window.py"]),
+    ("1.6.0", "1.6.0", ["README.md"]),
+])
+def test_valid_transition(previous, current, paths):
+    check_transition(previous, current, paths)
+
+
+@pytest.mark.parametrize("previous,current,paths", [
+    ("1.6.0", "1.6.0", ["app/gui/main_window.py"]),
+    ("1.6.0", "1.5.9", ["README.md"]),
+    ("1.6.0", "1.6.2", ["main.py"]),
+])
+def test_invalid_transition(previous, current, paths):
+    with pytest.raises(ValueError):
+        check_transition(previous, current, paths)
