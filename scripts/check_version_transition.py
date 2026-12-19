@@ -5,7 +5,7 @@ import re
 import subprocess
 import sys
 
-from dev_release import ROOT, VERSION_RE, release_info
+from scripts.dev_release import ROOT, VERSION_RE, release_info
 
 
 def check_transition(previous: str, current: str, paths: list[str]) -> None:
