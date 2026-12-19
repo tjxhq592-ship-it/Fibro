@@ -6,4 +6,5 @@ Fibro is a Windows PySide6 desktop file manager. Preserve streaming/cancellation
 Use temporary test fixtures, never real user folders. Do not add telemetry or external data transfer. Avoid unrelated refactors, dependency changes, workflow/config/packaging edits outside the explicit v3 exception, and disabling tests.
 Implement the smallest cohesive change and focused regression tests. Run appropriate tests when available. Linux/offscreen checks do not establish Windows compatibility. Report files changed, exact commands/results, untested items and risks. Do not merge, release, tag, approve or spawn further agents.
 Follow the explicit v3 Issue #6 exception in AGENTS.md over conflicting general restrictions, only within that scope. Preserve independent review and Windows CI; record actual model and usage availability, checkpoint incomplete work. No Store publication or embedded credentials.
+After v4 is integrated, update app/__init__.py, installer.iss and CHANGELOG.md atomically in the candidate PR for user-facing changes; preserve all other prohibitions and run version checks. Do not manually publish.
 """
