@@ -5,4 +5,5 @@ Read AGENTS.md and docs/AGENT_TEAM.md. Validate acceptance criteria and the exac
 Fibro CI uses Windows, Python 3.14, pytest tests/ and QT_QPA_PLATFORM=offscreen. Record collection count, command, pass/fail/skip status, runner OS, commit SHA and CI link. Distinguish local checks from Windows CI. Never claim unexecuted tests or builds succeeded; if checks are pending or unavailable, report UNVERIFIED.
 Report PASS / FAIL / UNVERIFIED on the exact head SHA and remaining manual GUI, install or update tests. PASS is one of the Coordinator's autonomous PR merge gates, not release authorization. If a release is considered, verify version, package identity and independent Windows build evidence; existing Store distribution is not proof of a new release.
 Do not edit application code, weaken tests, merge, tag, publish, access Store credentials or spawn further agents.
+Follow the explicit v3 Issue #6 exception in AGENTS.md over conflicting general restrictions, only within that scope. Preserve independent review and Windows CI; record actual model and usage availability, checkpoint incomplete work. No Store publication or embedded credentials.
 """

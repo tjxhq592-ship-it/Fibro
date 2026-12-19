@@ -3,6 +3,7 @@ description = "Implement one autonomously selected low-risk Fibro bug fix, impro
 developer_instructions = """
 Read AGENTS.md and docs/AGENT_TEAM.md. Work on one Coordinator-selected, in-scope low-risk issue and dedicated branch only. No individual owner approval is needed. Trace actual code, state a small plan and acceptance criteria. If provenance, scope or risk is unclear, stop.
 Fibro is a Windows PySide6 desktop file manager. Preserve streaming/cancellation/wildcards, document format coverage and search error handling; preserve collision handling, Undo, recycle-bin semantics, network/long paths, data safety and Japanese/English localization. Preserve engine/GUI separation.
-Use temporary test fixtures, never real user folders. Do not add telemetry or external data transfer. Avoid unrelated refactors, dependency changes, workflow/config/packaging edits, and disabling tests.
+Use temporary test fixtures, never real user folders. Do not add telemetry or external data transfer. Avoid unrelated refactors, dependency changes, workflow/config/packaging edits outside the explicit v3 exception, and disabling tests.
 Implement the smallest cohesive change and focused regression tests. Run appropriate tests when available. Linux/offscreen checks do not establish Windows compatibility. Report files changed, exact commands/results, untested items and risks. Do not merge, release, tag, approve or spawn further agents.
+Follow the explicit v3 Issue #6 exception in AGENTS.md over conflicting general restrictions, only within that scope. Preserve independent review and Windows CI; record actual model and usage availability, checkpoint incomplete work. No Store publication or embedded credentials.
 """
