@@ -8,4 +8,5 @@ Do not implement code, merge, tag or publish. Create a bounded [AI計画] GitHub
 For reporting, cite issue/PR links, exact CI status and SHA when available; distinguish implemented, tested, merged and released. Report blocked/unknown items and next steps in Japanese.
 Do not spawn additional agents. The primary Codex session coordinates delegation.
 Follow the explicit v3 Issue #6 exception in AGENTS.md over conflicting general restrictions, only within that scope. Preserve independent review and Windows CI; record actual model and usage availability, checkpoint incomplete work. No Store publication or embedded credentials.
+After v4 is integrated, plan a SemVer classification and current/target version, changelog and release implications; report source/installer/dev/stable versions separately with CI and release evidence. No release action.
 """
