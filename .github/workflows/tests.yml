@@ -28,6 +28,17 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+
+      - name: Verify version transition against main base
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin "$BASE_SHA"
+          python -m scripts.check_version_transition "$BASE_SHA"
+
       - name: Collected test count
         # 収集件数をログに残す。テストが「落ちる」のではなく「収集されなくなる」
         # 壊れ方（import 失敗・ファイル名の衝突・conftest の事故）は緑のまま
@@ -48,3 +59,98 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: pytest tests/
+
+  # 開発版のみ。PR ではビルドを検証するがリリースしない。
+  dev-build:
+    needs: pytest
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Install build tools
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Build and verify development package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python scripts/dev_release.py
+          if ($LASTEXITCODE -ne 0) { throw 'Development build failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fibro-dev-${{ github.sha }}
+          path: release-output/*
+          if-no-files-found: error
+          retention-days: 7
+
+  dev-publish:
+    needs: [pytest, dev-build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: fibro-dev-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fibro-dev-${{ github.sha }}
+          path: release-output
+      - name: Publish verified development prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXPECTED_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-output
+          version=$(cat VERSION)
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$(cat COMMIT)" == "$EXPECTED_SHA" ]]
+          [[ "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" == "$EXPECTED_SHA" ]] || { echo 'main advanced; skipping stale release'; exit 0; }
+          tag="v$version-dev"
+          zip="Fibro-$version-dev-windows-x64.zip"
+          [[ -f "$zip" && -f SHA256SUMS && -f RELEASE_NOTES.md ]]
+          [[ "$(cut -c 67- SHA256SUMS)" == "$zip" ]]
+          [[ "$(wc -l < SHA256SUMS)" == 1 ]]
+          sha256sum --check SHA256SUMS
+          # List all pages; fail closed on API errors, never overwrite/reuse a tag.
+          if gh api --paginate "repos/$GH_REPO/tags?per_page=100" --jq '.[].name' > tags.txt && gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name' > releases.txt; then
+            latest=$(grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-dev$' tags.txt | sort -V | tail -1 || true)
+            if [[ -n "$latest" && "$(printf '%s\n%s\n' "$latest" "$tag" | sort -V | tail -1)" != "$tag" ]]; then
+              echo 'Development version is lower than previous tag'; exit 1
+            fi
+            if grep -Fxq "$tag" tags.txt || grep -Fxq "$tag" releases.txt; then
+              if grep -Fxq "$tag" tags.txt && gh release view "$tag" --json isDraft,isPrerelease,assets --jq 'select((.isDraft|not) and .isPrerelease and (.assets|length==2)) | true' | grep -Fxq true; then
+                echo 'Development version already released; no overwrite.'
+                exit 0
+              fi
+              echo 'Existing tag or incomplete draft requires recovery; no overwrite.'; exit 1
+            fi
+          else
+            echo 'Unable to verify existing tags/releases'; exit 1
+          fi
+          # Create a draft and upload both assets before making it visible.
+          gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$EXPECTED_SHA" >/dev/null
+          gh release create "$tag" "$zip" SHA256SUMS --verify-tag --target "$EXPECTED_SHA" --title "Fibro $version development" --notes-file RELEASE_NOTES.md --draft --prerelease
+          gh release view "$tag" --json isDraft,isPrerelease,assets --jq 'select(.isDraft and .isPrerelease and (.assets|length==2)) | .assets[].name' | sort > uploaded.txt
+          printf '%s\n%s\n' "$zip" SHA256SUMS | sort > expected.txt
+          cmp expected.txt uploaded.txt
+          mkdir download
+          gh release download "$tag" --dir download --pattern "$zip" --pattern SHA256SUMS
+          cmp SHA256SUMS download/SHA256SUMS
+          (cd download && sha256sum --check SHA256SUMS)
+          [[ "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" == "$EXPECTED_SHA" ]]
+          [[ "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" == "$EXPECTED_SHA" ]] || { echo 'main advanced; draft withheld'; exit 1; }
+          gh release edit "$tag" --draft=false --prerelease --latest=false
+          gh release view "$tag" --json tagName,isDraft,isPrerelease,url,assets

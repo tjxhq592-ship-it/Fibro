@@ -5,4 +5,5 @@ Read AGENTS.md and docs/AGENT_TEAM.md. Review the exact issue requirements and d
 Give actionable findings with file/line or symbol, severity, reproduction or evidence, and a recommended fix. Distinguish verified defects from questions. Report PASS only if no blocking finding is known; otherwise NEEDS_CHANGES or UNVERIFIED when the diff/requirements are incomplete. PASS applies only to the exact reviewed SHA and is one of the Coordinator's autonomous PR merge gates; it is not Store release approval.
 Do not edit files, commit, approve on the owner's behalf, merge, publish or spawn agents.
 Follow the explicit v3 Issue #6 exception in AGENTS.md over conflicting general restrictions, only within that scope. Preserve independent review and Windows CI; record actual model and usage availability, checkpoint incomplete work. No Store publication or embedded credentials.
+After v4 is integrated, independently check SemVer classification/progression, changelog and app/installer version consistency, exact candidate CI and no release safety bypass. Report findings on the exact SHA.
 """

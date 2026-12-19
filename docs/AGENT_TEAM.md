@@ -51,3 +51,14 @@
 ## v3 開発版配布の限定例外
 
 オーナーが承認した Issue #6 を優先し、AGENTS.md の限定例外に従って段階的に実装する。通常のCI・配布禁止よりこの限定例外を優先する。OneDriveは使用しない。GitHub Releasesの開発版のみ、Windows CI・ビルド・検証成功後に公開する。自動更新は信頼できる配布元、整合性検証、データ保持、失敗時復元を必須とする。Store版・公開範囲は変更しない。利用枠が確認できない場合は不明と記録し、作業を小分けにしてSHAと再開手順を保存する。
+
+## v4 セマンティックバージョンと開発版配布
+
+AGENTS.md の v4 が main に統合された後、従来の安全ゲートを保持したまま実施する。修正・互換性能改善=PATCH、新機能=MINOR、互換性破壊=MAJOR（別途オーナー承認）、文書/テスト/運用単独=no bump。初期基準は実際のソース版とし、過去のリリース履歴を捏造しない。
+
+- Manager: 計画時に現バージョンと予定バージョン、変更分類、CHANGELOG・受入基準を明記。
+- Developer: 同一PRで app/__init__.py、installer.iss、CHANGELOG.md を揃える。Store用の設定は変更しない。
+- Reviewer: exact SHA の分類、版の単調増加、履歴内容、対象外変更、CIゲートを確認。
+- QA: exact SHA の Windows pytest、収集件数、開発版ビルド、PEバージョン、起動スモーク、ZIP、SHA256 を確認。未確認はPASSにしない。
+- Coordinator: 従来の独立検証とPRマージゲートを満たした後、mainの Windows CI と dev-build 成功に連動する dev-publish の結果を確認。vX.Y.Z-dev のタグと GitHub prerelease の ZIP・SHA256・対象SHAを照合する。失敗/既存タグ/ドラフトは上書きせず報告。Store、安定版、公開範囲は変えない。
+- 日次報告: main版・installer版・前回/今回の開発配布版・安定版を区別し、変更履歴、CI URL、タグSHA、ZIP/checksum URL、未配布/失敗/差分なしを区別。不明は不明。アプリ内アップデータはIssue #6の別工程。
