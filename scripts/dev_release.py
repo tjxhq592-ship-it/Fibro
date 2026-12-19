@@ -81,7 +81,8 @@ def main() -> None:
             raise RuntimeError("Incomplete one-directory build")
         from PyInstaller.utils.win32.versioninfo import read_version_info_from_executable
         info = read_version_info_from_executable(str(exe))
-        if info is None or info.ffi.prodvers != four:
+        if info is None or (info.ffi.productVersionMS >> 16, info.ffi.productVersionMS & 0xffff,
+                            info.ffi.productVersionLS >> 16, info.ffi.productVersionLS & 0xffff) != four:
             raise RuntimeError("PE product version mismatch")
         if (app / "config").exists():
             raise RuntimeError("Unexpected configuration in distribution")
