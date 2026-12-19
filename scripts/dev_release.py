@@ -89,8 +89,14 @@ def main() -> None:
         # Smoke test a separate copy; never ship generated configuration.
         smoke = work / "smoke"
         shutil.copytree(app, smoke)
-        env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
-        proc = subprocess.Popen([str(smoke / "Fibro.exe")], cwd=smoke, env=env)
+        fixture = work / "fixture"
+        fixture.mkdir()
+        for name in ("Local", "Roaming"):
+            (fixture / name).mkdir()
+        env = dict(os.environ, QT_QPA_PLATFORM="offscreen", HOME=str(fixture),
+                   USERPROFILE=str(fixture), LOCALAPPDATA=str(fixture / "Local"),
+                   APPDATA=str(fixture / "Roaming"))
+        proc = subprocess.Popen([str(smoke / "Fibro.exe"), str(fixture)], cwd=smoke, env=env)
         try:
             try:
                 result = proc.wait(timeout=12)
@@ -102,6 +108,10 @@ def main() -> None:
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait(timeout=15)
+        if not (smoke / "config").is_dir() or (smoke / "config/error.log").exists():
+            raise RuntimeError("Startup config missing or exception log created")
+        # A surviving process and clean config are only a startup smoke test,
+        # not proof of full interactive Windows GUI functionality.
         archive = output / f"Fibro-{version}-dev-windows-x64.zip"
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
             for path in sorted(app.rglob("*")):
