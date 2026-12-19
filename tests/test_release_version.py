@@ -53,3 +53,37 @@ def test_valid_transition(previous, current, paths):
 def test_invalid_transition(previous, current, paths):
     with pytest.raises(ValueError):
         check_transition(previous, current, paths)
+
+
+
+def test_git_transition_decodes_utf8(monkeypatch, capsys):
+    from scripts import check_version_transition as transition
+
+    base = "a" * 40
+    source = '# 日本語のコメント\n__version__ = "1.6.0"\n'.encode("utf-8")
+    changed = "docs/日本語.md\0".encode("utf-8")
+    expected = [
+        (["git", "show", f"{base}:app/__init__.py"], source),
+        (["git", "diff", "--name-only", "-z", base, "HEAD"], changed),
+    ]
+    calls = []
+
+    def check_output(command, *, cwd, text, encoding):
+        assert cwd == transition.ROOT
+        assert text is True
+        assert encoding == "utf-8"
+        expected_command, output = expected[len(calls)]
+        assert command == expected_command
+        calls.append(command)
+        return output.decode(encoding)
+
+    def check_paths(previous, current, paths):
+        assert paths == ["docs/日本語.md", ""]
+        check_transition(previous, current, paths)
+
+    monkeypatch.setattr(transition.subprocess, "check_output", check_output)
+    monkeypatch.setattr(transition, "release_info", lambda: ("1.6.0", "notes"))
+    monkeypatch.setattr(transition, "check_transition", check_paths)
+    transition.main(base)
+    assert len(calls) == 2
+    assert "Verified version transition: 1.6.0 -> 1.6.0" in capsys.readouterr().out

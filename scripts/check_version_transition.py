@@ -31,14 +31,14 @@ def main(base: str) -> None:
     if not re.fullmatch(r"[0-9a-f]{40}", base) or base == "0" * 40:
         raise ValueError("Invalid base SHA")
     prior = subprocess.check_output(
-        ["git", "show", f"{base}:app/__init__.py"], cwd=ROOT, text=True
+        ["git", "show", f"{base}:app/__init__.py"], cwd=ROOT, text=True, encoding="utf-8"
     )
     versions = re.findall(r'^__version__ = "([^"]+)"$', prior, re.M)
     if len(versions) != 1:
         raise ValueError("Base version unknown")
     current, _ = release_info()
     paths = subprocess.check_output(
-        ["git", "diff", "--name-only", "-z", base, "HEAD"], cwd=ROOT, text=True
+        ["git", "diff", "--name-only", "-z", base, "HEAD"], cwd=ROOT, text=True, encoding="utf-8"
     ).split("\0")
     check_transition(versions[0], current, paths)
     print(f"Verified version transition: {versions[0]} -> {current}")
