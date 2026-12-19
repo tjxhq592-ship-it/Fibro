@@ -126,30 +126,11 @@ jobs:
           sha256sum --check SHA256SUMS
           # List all pages; fail closed on API errors, never overwrite/reuse a tag.
           if gh api --paginate "repos/$GH_REPO/tags?per_page=100" --jq '.[].name' > tags.txt && gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name' > releases.txt; then
-            latest=$(grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-dev
-          else
-            echo 'Unable to verify existing tags/releases'; exit 1
-          fi
-          # Create a draft and upload both assets before making it visible.
-          gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$EXPECTED_SHA" >/dev/null
-          gh release create "$tag" "$zip" SHA256SUMS --verify-tag --target "$EXPECTED_SHA" --title "Fibro $version development" --notes-file RELEASE_NOTES.md --draft --prerelease
-          gh release view "$tag" --json isDraft,isPrerelease,assets --jq 'select(.isDraft and .isPrerelease and (.assets|length==2)) | .assets[].name' | sort > uploaded.txt
-          printf '%s\n%s\n' "$zip" SHA256SUMS | sort > expected.txt
-          cmp expected.txt uploaded.txt
-          mkdir download
-          gh release download "$tag" --dir download --pattern "$zip" --pattern SHA256SUMS
-          cmp SHA256SUMS download/SHA256SUMS
-          (cd download && sha256sum --check SHA256SUMS)
-          [[ "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" == "$EXPECTED_SHA" ]]
-          [[ "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" == "$EXPECTED_SHA" ]] || { echo 'main advanced; draft withheld'; exit 1; }
-          gh release edit "$tag" --draft=false --prerelease --latest=false
-          gh release view "$tag" --json tagName,isDraft,isPrerelease,url,assets
- tags.txt | sort -V | tail -1 || true)
+            latest=$(grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-dev$' tags.txt | sort -V | tail -1 || true)
             if [[ -n "$latest" && "$(printf '%s\n%s\n' "$latest" "$tag" | sort -V | tail -1)" != "$tag" ]]; then
               echo 'Development version is lower than previous tag'; exit 1
             fi
             if grep -Fxq "$tag" tags.txt || grep -Fxq "$tag" releases.txt; then
-              # A completed earlier release of this version is expected for docs-only changes.
               if grep -Fxq "$tag" tags.txt && gh release view "$tag" --json isDraft,isPrerelease,assets --jq 'select((.isDraft|not) and .isPrerelease and (.assets|length==2)) | true' | grep -Fxq true; then
                 echo 'Development version already released; no overwrite.'
                 exit 0
@@ -162,7 +143,9 @@ jobs:
           # Create a draft and upload both assets before making it visible.
           gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$EXPECTED_SHA" >/dev/null
           gh release create "$tag" "$zip" SHA256SUMS --verify-tag --target "$EXPECTED_SHA" --title "Fibro $version development" --notes-file RELEASE_NOTES.md --draft --prerelease
-          gh release view "$tag" --json isDraft,isPrerelease,targetCommitish,assets --jq 'select(.isDraft and .isPrerelease and (.assets|length==2)) | .targetCommitish' | grep -Fx "$EXPECTED_SHA"
+          gh release view "$tag" --json isDraft,isPrerelease,assets --jq 'select(.isDraft and .isPrerelease and (.assets|length==2)) | .assets[].name' | sort > uploaded.txt
+          printf '%s\n%s\n' "$zip" SHA256SUMS | sort > expected.txt
+          cmp expected.txt uploaded.txt
           mkdir download
           gh release download "$tag" --dir download --pattern "$zip" --pattern SHA256SUMS
           cmp SHA256SUMS download/SHA256SUMS
