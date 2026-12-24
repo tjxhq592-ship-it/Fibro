@@ -42,25 +42,71 @@ def list_new_items() -> list[dict]:
     return _cache
 
 
-def create_item(item: dict, dest_dir: str, base_name: str) -> Path:
-    """item の方式に従って dest_dir 直下に base_name+拡張子 のファイルを作成。
+_MAX_SUFFIX_NUMBER = 9999
 
-    衝突回避は呼び出し側で済ませた base_name を前提とする。失敗時は OSError 送出。
+
+def create_item(item: dict, dest_dir: str, base_name: str) -> Path:
+    """item の方式に従って dest_dir 直下に新規ファイルを作成し、その実パスを返す。
+
+    base_name は拡張子を含まない名前（例: ``新しい テキスト ドキュメント``）。
+    拡張子 ``item["ext"]`` は複合（``.tar.gz``）でもそのまま末尾に付けるため、
+    stem 分解に依存しない。
+
+    既存ファイルは決して上書きしない。``"xb"``（排他作成）で作成し、同名が
+    存在すれば ``名前 (2).ext``、``名前 (3).ext`` … の順にリトライする。
+    壊れたシンボリックリンク等も排他作成では既存扱いになり、リンク先は書き換えない。
+    失敗時は OSError を送出する（作成途中のファイルは削除する）。
     """
-    target = Path(dest_dir) / f"{base_name}{item['ext']}"
+    ext = item["ext"]
     method = item.get("method")
+
+    # 作成前に内容源を用意する（源の読み込み失敗で空の宛先を残さないため）。
+    payload: bytes | None = None
+    src: Path | None = None
     if method == "data" and item.get("data") is not None:
-        target.write_bytes(item["data"])
+        payload = bytes(item["data"])
     elif method == "file" and item.get("template"):
-        src = _resolve_template(item["template"])
-        if src and src.is_file():
-            shutil.copyfile(src, target)
+        resolved = _resolve_template(item["template"])
+        if resolved and resolved.is_file():
+            src = resolved
         else:
             # 雛形が見つからなければ空ファイルにフォールバック。
-            target.write_bytes(b"")
+            payload = b""
     else:  # "null" もしくは不明 → 空ファイル
-        target.write_bytes(b"")
-    return target
+        payload = b""
+
+    src_fh = src.open("rb") if src is not None else None
+    try:
+        target, out = _create_exclusive(Path(dest_dir), base_name, ext)
+        try:
+            with out:
+                if src_fh is not None:
+                    shutil.copyfileobj(src_fh, out)
+                else:
+                    out.write(payload or b"")
+        except BaseException:
+            # 書き込み途中で失敗した不完全ファイルは残さない（作成したものだけ消す）。
+            try:
+                target.unlink()
+            except OSError:
+                pass
+            raise
+        return target
+    finally:
+        if src_fh is not None:
+            src_fh.close()
+
+
+def _create_exclusive(dest: Path, base_name: str, ext: str):
+    """排他作成で ``base_name[ (n)]ext`` を新規作成し (Path, 書き込み用ファイル) を返す。"""
+    for n in range(1, _MAX_SUFFIX_NUMBER + 1):
+        stem = base_name if n == 1 else f"{base_name} ({n})"
+        target = dest / f"{stem}{ext}"
+        try:
+            return target, open(target, "xb")
+        except FileExistsError:
+            continue
+    raise FileExistsError(f"空きファイル名が見つかりません: {base_name}{ext}")
 
 
 # --- 内部実装 -------------------------------------------------------------
