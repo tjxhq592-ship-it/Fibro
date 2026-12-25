@@ -1,0 +1,67 @@
+name: Fibro monitor
+on:
+  schedule:
+    - cron: '30 21 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Inspect public repository metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, datetime, re
+          repo = os.environ["GH_REPO"]
+          def api(path, paginate=False):
+              args = ["gh", "api"]
+              if paginate:
+                  args += ["--paginate", "--slurp"]
+              return json.loads(subprocess.check_output(args + ["repos/" + repo + "/" + path], text=True))
+          alerts = []
+          now = datetime.datetime.now(datetime.timezone.utc)
+          for page in api("pulls?state=open&per_page=100", True):
+              for pr in page:
+                  n = pr["number"]
+                  if n == 32:
+                      continue
+                  age = now - datetime.datetime.fromisoformat(pr["updated_at"].replace("Z", "+00:00"))
+                  if age.total_seconds() >= 172800:
+                      alerts.append(f"PR #{n}: no update for 48 hours")
+                  sha = pr["head"]["sha"]
+                  runs = api(f"actions/workflows/tests.yml/runs?head_sha={sha}&event=push&per_page=1")["workflow_runs"]
+                  if not runs or runs[0]["head_sha"] != sha or runs[0]["conclusion"] != "success":
+                      alerts.append(f"PR #{n}: exact-head push CI missing, pending or unsuccessful")
+          main = api("branches/main")["commit"]["sha"]
+          runs = api(f"actions/workflows/tests.yml/runs?head_sha={main}&event=push&per_page=1")["workflow_runs"]
+          if not runs or runs[0]["head_sha"] != main or runs[0]["conclusion"] != "success":
+              alerts.append("main: exact-head CI missing, pending or unsuccessful")
+          releases = [r for page in api("releases?per_page=100", True) for r in page if r["prerelease"] and not r["draft"] and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-dev", r["tag_name"])]
+          if not releases:
+              alerts.append("No published development release")
+          else:
+              r = max(releases, key=lambda r: tuple(map(int, r["tag_name"][1:-4].split("."))))
+              version = r["tag_name"][1:-4]
+              names = {a["name"] for a in r["assets"] if a["size"] > 0}
+              if not {f"Fibro-{version}-dev-windows-x64.zip", "SHA256SUMS"} <= names:
+                  alerts.append("Development release assets missing")
+              tag = api("git/ref/tags/" + r["tag_name"])
+              if tag["object"]["type"] != "commit":
+                  alerts.append("Development tag is not a direct commit reference")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("## Fibro metadata monitor\n")
+              for alert in alerts:
+                  f.write("- " + alert + "\n")
+              if not alerts:
+                  f.write("No metadata anomalies detected. Not a release integrity or QA certification.\n")
+          raise SystemExit(1 if alerts else 0)
+          PY
