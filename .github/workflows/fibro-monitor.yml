@@ -41,6 +41,10 @@ jobs:
                   runs = api(f"actions/workflows/tests.yml/runs?head_sha={sha}&event=push&per_page=1")["workflow_runs"]
                   if not runs or runs[0]["head_sha"] != sha or runs[0]["conclusion"] != "success":
                       alerts.append(f"PR #{n}: exact-head push CI missing, pending or unsuccessful")
+                  pr_runs = api(f"actions/workflows/tests.yml/runs?event=pull_request&per_page=100")["workflow_runs"]
+                  matching = [r for r in pr_runs if any(q["number"] == n and q["head"]["sha"] == sha for q in r.get("pull_requests", []))]
+                  if not matching or matching[0]["conclusion"] != "success":
+                      alerts.append(f"PR #{n}: matching PR CI missing, pending or unsuccessful")
           main = api("branches/main")["commit"]["sha"]
           runs = api(f"actions/workflows/tests.yml/runs?head_sha={main}&event=push&per_page=1")["workflow_runs"]
           if not runs or runs[0]["head_sha"] != main or runs[0]["conclusion"] != "success":
@@ -57,6 +61,11 @@ jobs:
               tag = api("git/ref/tags/" + r["tag_name"])
               if tag["object"]["type"] != "commit":
                   alerts.append("Development tag is not a direct commit reference")
+              else:
+                  tag_sha = tag["object"]["sha"]
+                  tag_runs = api(f"actions/workflows/tests.yml/runs?head_sha={tag_sha}&branch=main&event=push&per_page=1")["workflow_runs"]
+                  if not tag_runs or tag_runs[0]["head_sha"] != tag_sha or tag_runs[0]["conclusion"] != "success":
+                      alerts.append("Development tag lacks successful matching main CI")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
               f.write("## Fibro metadata monitor\n")
               for alert in alerts:
