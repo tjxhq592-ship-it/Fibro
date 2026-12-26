@@ -109,39 +109,40 @@ def test_combined_menu_guards():
     assert shell_menu.show_combined_menu(0, [], 0, 0, []) == (False, None)
 
 
-def test_shell_menu_builds_menu_for_forward_slash_path(tmp_path):
-    """スラッシュ区切り（QFileSystemModel 形式）でもメニューを構築できる。
+@pytest.mark.parametrize("mode,marker", [
+    ("native", "native-menu-cancelled-and-sta-closed"),
+    ("qt", "qt-menu-cancelled-and-app-closed"),
+])
+def test_shell_menu_builds_menu_for_forward_slash_path(tmp_path, mode, marker):
+    """Native Shell integration in realistic Windows GUI/STA lifecycles.
 
-    TrackPopupMenuEx はブロックするため 0（選択なし）を返すよう差し替え、
-    パース→親バインド→メニュー構築まで到達して True を返すことを確認。
+    Only the final popup is replaced with cancellation; Shell parsing, binding,
+    QueryContextMenu and cleanup remain real. Exercise both a native STA and
+    Fibro's actual Qt Windows platform (hidden widget + event loop + shutdown).
+    Check fatal diagnostics even when Windows catches a native exception and
+    Python exits 0. The old immediate-teardown/no-GUI scenario is not tested
+    here and is not claimed to be fixed by the independent ABI corrections.
     """
-    if not shell_menu.is_supported():
-        pytest.skip("Windows 以外")
-    import ctypes
-    f = tmp_path / "a.txt"
-    f.write_text("x")
-    fwd = str(f).replace("\\", "/")
+    import subprocess
+    import sys
+    from pathlib import Path
 
-    real = ctypes.WinDLL
+    if sys.platform != "win32":
+        pytest.skip("Windows only")
+    assert shell_menu.is_supported(), "Windows shell DLLs must be available"
 
-    class _FakeUser32:
-        def __init__(self, r):
-            self._r = r
-
-        def __getattr__(self, n):
-            if n == "TrackPopupMenuEx":
-                return lambda *a, **k: 0  # ブロックせず「選択なし」
-            return getattr(self._r, n)
-
-    def _patched(name, *a, **k):
-        d = real(name, *a, **k)
-        return _FakeUser32(d) if name == "user32" else d
-
-    ctypes.WinDLL = _patched
-    try:
-        assert shell_menu.show_shell_context_menu(0, [fwd], 100, 100) is True
-    finally:
-        ctypes.WinDLL = real
+    root = Path(__file__).resolve().parents[1]
+    probe = Path(__file__).with_name("shell_menu_native_probe.py")
+    result = subprocess.run(
+        [sys.executable, "-X", "faulthandler", str(probe), str(tmp_path), mode],
+        cwd=root, capture_output=True, text=True, errors="replace", timeout=30,
+    )
+    output = result.stdout + "\n" + result.stderr
+    assert result.returncode == 0, output
+    assert marker in result.stdout, output
+    assert not any(marker in output.lower() for marker in (
+        "windows fatal exception", "fatal python error", "access violation",
+    )), output
 
 
 # ---- Win+E・フォルダ既定動作のオーバーライド（安全なテスト用キーで検証） ----

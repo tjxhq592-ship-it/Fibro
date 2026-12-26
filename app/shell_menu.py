@@ -19,7 +19,7 @@ def is_supported() -> bool:
     try:
         import ctypes
 
-        ctypes.OleDLL("ole32")
+        ctypes.WinDLL("ole32")
         ctypes.WinDLL("shell32")
         ctypes.WinDLL("user32")
         return True
@@ -102,14 +102,47 @@ def show_new_menu(hwnd: int, folder_path: str, x: int, y: int,
 
 # --- 以下 ctypes COM 実装 -------------------------------------------------
 
+def _load_ole32():
+    import ctypes
+
+    # WinDLL is necessary: OleDLL assumes every function returns HRESULT,
+    # even void cleanup functions. Explicitly declare the native signatures.
+    ole32 = ctypes.WinDLL("ole32")
+    ole32.CoInitialize.argtypes = [ctypes.c_void_p]
+    ole32.CoInitialize.restype = ctypes.c_long
+    ole32.CoUninitialize.argtypes = []
+    ole32.CoUninitialize.restype = None
+    ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    ole32.CoTaskMemFree.restype = None
+    ole32.IIDFromString.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p]
+    ole32.IIDFromString.restype = ctypes.c_long
+    return ole32
+
+
+def _load_user32():
+    import ctypes
+    from ctypes.wintypes import BOOL, HMENU, HWND, INT
+
+    user32 = ctypes.WinDLL("user32")
+    user32.CreatePopupMenu.argtypes = []
+    user32.CreatePopupMenu.restype = HMENU
+    user32.DestroyMenu.argtypes = [HMENU]
+    user32.DestroyMenu.restype = BOOL
+    user32.GetMenuItemCount.argtypes = [HMENU]
+    user32.GetMenuItemCount.restype = INT
+    user32.SetForegroundWindow.argtypes = [HWND]
+    user32.SetForegroundWindow.restype = BOOL
+    return user32
+
+
 def _show(hwnd: int, paths: list[str], x: int, y: int) -> bool:
     import ctypes
     from ctypes import POINTER, byref, c_void_p, c_wchar_p
     from ctypes.wintypes import HMENU, HWND, INT, UINT
 
-    ole32 = ctypes.OleDLL("ole32")
+    ole32 = _load_ole32()
     shell32 = ctypes.WinDLL("shell32")
-    user32 = ctypes.WinDLL("user32")
+    user32 = _load_user32()
 
     # COM / シェル定数
     S_OK = 0
@@ -143,7 +176,8 @@ def _show(hwnd: int, paths: list[str], x: int, y: int) -> bool:
 
     def guid(s: str) -> GUID:
         g = GUID()
-        ole32.IIDFromString(c_wchar_p(s), byref(g))
+        if ole32.IIDFromString(c_wchar_p(s), byref(g)) < 0:
+            raise OSError("IIDFromString failed")
         return g
 
     IID_IShellFolder = guid("{000214E6-0000-0000-C000-000000000046}")
@@ -161,13 +195,13 @@ def _show(hwnd: int, paths: list[str], x: int, y: int) -> bool:
     ILFindLastID.restype = c_void_p
     ILFindLastID.argtypes = [c_void_p]
     CoTaskMemFree = ole32.CoTaskMemFree
-    CoTaskMemFree.argtypes = [c_void_p]
 
-    ole32.CoInitialize(None)
     full_pidls: list[c_void_p] = []
     parent = c_void_p()
     ccm = c_void_p()
     hmenu = None
+    if ole32.CoInitialize(None) not in (0, 1):
+        return False
     try:
         # 各 path を完全 PIDL 化（SHParseDisplayName はバックスラッシュ必須。
         # QFileSystemModel はスラッシュ区切りを返すため normpath で正規化）
@@ -212,6 +246,8 @@ def _show(hwnd: int, paths: list[str], x: int, y: int) -> bool:
 
         # QueryContextMenu（成功 HRESULT は >= 0。負値のみ失敗）
         hmenu = user32.CreatePopupMenu()
+        if not hmenu:
+            return False
         query = vtbl_call(
             ccm, CM_QUERY, ctypes.HRESULT,
             (c_void_p, HMENU, UINT, UINT, UINT, UINT))
@@ -257,13 +293,15 @@ def _show(hwnd: int, paths: list[str], x: int, y: int) -> bool:
             invoke(ccm, byref(info))
         return True
     finally:
-        if hmenu:
-            user32.DestroyMenu(HMENU(hmenu))
-        release(ccm)
-        release(parent)
-        for fp in full_pidls:
-            CoTaskMemFree(fp)
-        ole32.CoUninitialize()
+        try:
+            if hmenu:
+                user32.DestroyMenu(HMENU(hmenu))
+            release(ccm)
+            release(parent)
+            for fp in full_pidls:
+                CoTaskMemFree(fp)
+        finally:
+            ole32.CoUninitialize()
 
 
 def _drag_drop(hwnd: int, paths: list[str], dest_dir: str,
@@ -273,7 +311,7 @@ def _drag_drop(hwnd: int, paths: list[str], dest_dir: str,
     from ctypes import POINTER, byref, c_void_p, c_wchar_p
     from ctypes.wintypes import HWND, UINT
 
-    ole32 = ctypes.OleDLL("ole32")
+    ole32 = _load_ole32()
     shell32 = ctypes.WinDLL("shell32")
 
     S_OK = 0
@@ -293,7 +331,8 @@ def _drag_drop(hwnd: int, paths: list[str], dest_dir: str,
 
     def guid(s: str) -> GUID:
         g = GUID()
-        ole32.IIDFromString(c_wchar_p(s), byref(g))
+        if ole32.IIDFromString(c_wchar_p(s), byref(g)) < 0:
+            raise OSError("IIDFromString failed")
         return g
 
     def vtbl_call(ptr, index, restype, argtypes):
@@ -320,7 +359,6 @@ def _drag_drop(hwnd: int, paths: list[str], dest_dir: str,
     ILFindLastID.restype = c_void_p
     ILFindLastID.argtypes = [c_void_p]
     CoTaskMemFree = ole32.CoTaskMemFree
-    CoTaskMemFree.argtypes = [c_void_p]
 
     def parse(path: str) -> c_void_p:
         pidl = c_void_p()
@@ -342,13 +380,14 @@ def _drag_drop(hwnd: int, paths: list[str], dest_dir: str,
             return out
         return c_void_p()
 
-    ole32.CoInitialize(None)
     src_pidls: list = []
     dest_pidl = c_void_p()
     src_parent = c_void_p()
     dest_parent = c_void_p()
     dataobj = c_void_p()
     droptgt = c_void_p()
+    if ole32.CoInitialize(None) not in (0, 1):
+        return False
     try:
         for p in paths:
             pidl = parse(p)
@@ -415,15 +454,17 @@ def _drag_drop(hwnd: int, paths: list[str], dest_dir: str,
             pass
         return True
     finally:
-        release(droptgt)
-        release(dataobj)
-        release(dest_parent)
-        release(src_parent)
-        if dest_pidl:
-            CoTaskMemFree(dest_pidl)
-        for fp in src_pidls:
-            CoTaskMemFree(fp)
-        ole32.CoUninitialize()
+        try:
+            release(droptgt)
+            release(dataobj)
+            release(dest_parent)
+            release(src_parent)
+            if dest_pidl:
+                CoTaskMemFree(dest_pidl)
+            for fp in src_pidls:
+                CoTaskMemFree(fp)
+        finally:
+            ole32.CoUninitialize()
 
 
 def _combined(hwnd: int, paths: list[str], x: int, y: int,
@@ -434,9 +475,9 @@ def _combined(hwnd: int, paths: list[str], x: int, y: int,
     from ctypes import POINTER, byref, c_void_p, c_wchar_p
     from ctypes.wintypes import HMENU, HWND, INT, UINT
 
-    ole32 = ctypes.OleDLL("ole32")
+    ole32 = _load_ole32()
     shell32 = ctypes.WinDLL("shell32")
-    user32 = ctypes.WinDLL("user32")
+    user32 = _load_user32()
 
     S_OK = 0
     CMF_EXTENDEDVERBS = 0x00000100
@@ -471,7 +512,8 @@ def _combined(hwnd: int, paths: list[str], x: int, y: int,
 
     def guid(s: str) -> GUID:
         g = GUID()
-        ole32.IIDFromString(c_wchar_p(s), byref(g))
+        if ole32.IIDFromString(c_wchar_p(s), byref(g)) < 0:
+            raise OSError("IIDFromString failed")
         return g
 
     IID_IShellFolder = guid("{000214E6-0000-0000-C000-000000000046}")
@@ -488,21 +530,20 @@ def _combined(hwnd: int, paths: list[str], x: int, y: int,
     ILFindLastID.restype = c_void_p
     ILFindLastID.argtypes = [c_void_p]
     CoTaskMemFree = ole32.CoTaskMemFree
-    CoTaskMemFree.argtypes = [c_void_p]
     user32.InsertMenuW.argtypes = [
         HMENU, UINT, UINT, ctypes.c_size_t, c_wchar_p]
     user32.InsertMenuW.restype = ctypes.c_bool
     user32.AppendMenuW.argtypes = [HMENU, UINT, ctypes.c_size_t, c_wchar_p]
     user32.AppendMenuW.restype = ctypes.c_bool
-    user32.CreatePopupMenu.restype = HMENU
 
-    ole32.CoInitialize(None)
     full_pidls: list = []
     parent = c_void_p()
     ccm = c_void_p()
     hmenu = None
     submenus: list = []
     id_to_key: dict = {}
+    if ole32.CoInitialize(None) not in (0, 1):
+        return False, None
     try:
         for p in paths:
             pidl = c_void_p()
@@ -536,6 +577,8 @@ def _combined(hwnd: int, paths: list[str], x: int, y: int,
             return False, None
 
         hmenu = user32.CreatePopupMenu()
+        if not hmenu:
+            return False, None
         query = vtbl_call(
             ccm, CM_QUERY, ctypes.HRESULT,
             (c_void_p, HMENU, UINT, UINT, UINT, UINT))
@@ -629,13 +672,15 @@ def _combined(hwnd: int, paths: list[str], x: int, y: int,
             invoke(ccm, byref(info))
         return True, None
     finally:
-        if hmenu:
-            user32.DestroyMenu(HMENU(hmenu))
-        release(ccm)
-        release(parent)
-        for fp in full_pidls:
-            CoTaskMemFree(fp)
-        ole32.CoUninitialize()
+        try:
+            if hmenu:
+                user32.DestroyMenu(HMENU(hmenu))
+            release(ccm)
+            release(parent)
+            for fp in full_pidls:
+                CoTaskMemFree(fp)
+        finally:
+            ole32.CoUninitialize()
 
 
 def _new_menu(hwnd: int, folder_path: str, x: int, y: int,
@@ -646,9 +691,9 @@ def _new_menu(hwnd: int, folder_path: str, x: int, y: int,
     from ctypes import POINTER, byref, c_void_p, c_wchar_p
     from ctypes.wintypes import HMENU, HWND, INT, LPARAM, UINT, WPARAM
 
-    ole32 = ctypes.OleDLL("ole32")
+    ole32 = _load_ole32()
     shell32 = ctypes.WinDLL("shell32")
-    user32 = ctypes.WinDLL("user32")
+    user32 = _load_user32()
 
     S_OK = 0
     CMF_NORMAL = 0x00000000
@@ -689,7 +734,8 @@ def _new_menu(hwnd: int, folder_path: str, x: int, y: int,
 
     def guid(s: str) -> GUID:
         g = GUID()
-        ole32.IIDFromString(c_wchar_p(s), byref(g))
+        if ole32.IIDFromString(c_wchar_p(s), byref(g)) < 0:
+            raise OSError("IIDFromString failed")
         return g
 
     CLSID_NewMenu = guid("{D969A300-E7FF-11D0-A93B-00A0C90F2719}")
@@ -703,14 +749,12 @@ def _new_menu(hwnd: int, folder_path: str, x: int, y: int,
         c_wchar_p, c_void_p, POINTER(c_void_p), ctypes.c_ulong,
         POINTER(ctypes.c_ulong)]
     CoTaskMemFree = ole32.CoTaskMemFree
-    CoTaskMemFree.argtypes = [c_void_p]
     ole32.CoCreateInstance.restype = ctypes.HRESULT
     ole32.CoCreateInstance.argtypes = [
         POINTER(GUID), c_void_p, ctypes.c_ulong, POINTER(GUID),
         POINTER(c_void_p)]
     user32.AppendMenuW.argtypes = [HMENU, UINT, ctypes.c_size_t, c_wchar_p]
     user32.AppendMenuW.restype = ctypes.c_bool
-    user32.CreatePopupMenu.restype = HMENU
     LRESULT = ctypes.c_ssize_t
     user32.CallWindowProcW.restype = LRESULT
     user32.CallWindowProcW.argtypes = [
@@ -720,7 +764,6 @@ def _new_menu(hwnd: int, folder_path: str, x: int, y: int,
     user32.GetWindowLongPtrW.restype = c_void_p
     user32.GetWindowLongPtrW.argtypes = [HWND, INT]
 
-    ole32.CoInitialize(None)
     pidl = c_void_p()
     psei = c_void_p()
     pcm = c_void_p()
@@ -730,6 +773,8 @@ def _new_menu(hwnd: int, folder_path: str, x: int, y: int,
     old_proc = None
     wndproc_ref = None  # GC 回避のため保持
     id_to_key: dict = {}
+    if ole32.CoInitialize(None) not in (0, 1):
+        return False, None
     try:
         # フォルダ PIDL
         attrs = ctypes.c_ulong(0)
@@ -761,6 +806,8 @@ def _new_menu(hwnd: int, folder_path: str, x: int, y: int,
 
         # 自前 hmenu に CNewMenu の項目を挿入させる
         hmenu = user32.CreatePopupMenu()
+        if not hmenu:
+            return False, None
         query = vtbl_call(
             pcm, CM_QUERY, ctypes.HRESULT,
             (c_void_p, HMENU, UINT, UINT, UINT, UINT))
@@ -890,15 +937,17 @@ def _new_menu(hwnd: int, folder_path: str, x: int, y: int,
             return True, "__created__"
         return True, None
     finally:
-        if old_proc is not None:
-            user32.SetWindowLongPtrW(
-                HWND(hwnd), INT(GWLP_WNDPROC), old_proc)
-        if hmenu:
-            user32.DestroyMenu(HMENU(hmenu))
-        release(pcm3)
-        release(pcm2)
-        release(pcm)
-        release(psei)
-        if pidl:
-            CoTaskMemFree(pidl)
-        ole32.CoUninitialize()
+        try:
+            if old_proc is not None:
+                user32.SetWindowLongPtrW(
+                    HWND(hwnd), INT(GWLP_WNDPROC), old_proc)
+            if hmenu:
+                user32.DestroyMenu(HMENU(hmenu))
+            release(pcm3)
+            release(pcm2)
+            release(pcm)
+            release(psei)
+            if pidl:
+                CoTaskMemFree(pidl)
+        finally:
+            ole32.CoUninitialize()
