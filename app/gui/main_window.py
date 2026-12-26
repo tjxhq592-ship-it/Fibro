@@ -2213,9 +2213,11 @@ class MainWindow(QMainWindow):
     def _new_shellnew(self, item: dict) -> None:
         """ShellNew 型を Windows 風に「新しい <型名>.<拡張子>」で即作成し選択。"""
         from app import shellnew
-        target = self._unique_path(f"新しい {item['label']}{item['ext']}")
         try:
-            shellnew.create_item(item, str(self.current_path), target.stem)
+            # 拡張子は create_item が付与する（複合拡張子でも stem 分解しない）。
+            # 衝突回避は排他作成＋リトライで行われ、実際に作成されたパスを返す。
+            target = shellnew.create_item(
+                item, str(self.current_path), f"新しい {item['label']}")
         except OSError as e:
             QMessageBox.critical(self, _("dlg_create_fail"), str(e))
             return
